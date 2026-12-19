@@ -1,0 +1,83 @@
+name: Build Rulewi APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip source into src & apply compile fixes
+        run: |
+          ZIP_FILE="rulewi-android (1).zip"
+          if [[ ! -f "$ZIP_FILE" ]]; then
+            echo "::error::ZIP file not found: $ZIP_FILE"
+            exit 1
+          fi
+          rm -rf src
+          unzip -qo "$ZIP_FILE" -d src
+          test -f "src/rulewi-android/gradlew"
+          python3 - << 'EOF'
+          root = "src/rulewi-android/app/src/main/java/app/rulewi/android"
+
+          p = f"{root}/assistant/VoiceSession.kt"
+          s = open(p).read()
+          for imp in [
+              "app.rulewi.android.data.SettingsFlowStore",
+              "app.rulewi.android.local.SelfVoice",
+              "app.rulewi.android.mission.MissionService",
+              "app.rulewi.android.ui.GeminiLiveMasterHud",
+          ]:
+              if f"import {imp}\n" not in s:
+                  s = s.replace("import app.rulewi.android.memory.MemoryStore\n", f"import app.rulewi.android.memory.MemoryStore\nimport {imp}\n", 1)
+              short = imp.split(".")[-1]
+              s = s.replace(f"{imp}.", f"{short}.")
+          open(p, "w").write(s)
+
+          hp = f"{root}/ui/HomeScreen.kt"
+          hs = open(hp).read()
+          assert "state.transcript" in hs and "Icons.Filled.Mic" in hs, "HomeScreen patch failed"
+          hs = hs.replace("androidx.compose.material.icons.filled.Mic", "androidx.compose.material.icons.filled.Call")
+          hs = hs.replace("Icons.Filled.Mic", "Icons.Filled.Call")
+          hs = hs.replace("state.transcript", "state.lines")
+          open(hp, "w").write(hs)
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK licenses & install SDK 36 / NDK 27
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        working-directory: src/rulewi-android
+        run: chmod +x gradlew
+
+      - name: Build Rulewi APK
+        working-directory: src/rulewi-android
+        run: ./gradlew --no-daemon --stacktrace :app:assembleGithubDebug
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="rulewi-v13.0.0-fixed-build-${{ github.run_number }}"
+          APK="src/rulewi-android/app/build/outputs/apk/github/debug/app-github-debug.apk"
+          gh release create "$TAG" "$APK" --title "Rulewi v13.0.0 Fixed (Build #${{ github.run_number }})" --notes "Built from rulewi-android (1).zip"
