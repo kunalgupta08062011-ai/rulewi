@@ -22,12 +22,29 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Rulewi Debug APK
-        run: gradle :app:assembleGithubDebug
+      - name: Locate Project Root and Build APK
+        run: |
+          # Unpack if a zip file was uploaded instead of extracted folders
+          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          if [ -n "$ZIP_FILE" ]; then
+            unzip -q "$ZIP_FILE" -d extracted_project
+          fi
+
+          # Find the folder containing settings.gradle.kts or settings.gradle
+          PROJECT_DIR=$(find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -printf '%h\n' | head -n 1)
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Could not find settings.gradle.kts anywhere in the repository!"
+            ls -la
+            exit 1
+          fi
+
+          echo "Found Gradle project in: $PROJECT_DIR"
+          cd "$PROJECT_DIR"
+          gradle :app:assembleGithubDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: rulewi-github-debug
-          path: app/build/outputs/apk/github/debug/*.apk
+          path: "**/app/build/outputs/apk/github/debug/*.apk"
           retention-days: 1
