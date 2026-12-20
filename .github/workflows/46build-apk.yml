@@ -63,7 +63,7 @@ jobs:
               s = vs.read_text(encoding="utf-8")
               imports = [
                   ("SettingsFlowStore", "app.rulewi.android.data.SettingsFlowStore"),
-                  ("SelfVoice", "app.rulewi.android.voice.SelfVoice"),
+                  ("SelfVoice", "app.rulewi.android.local.SelfVoice"),
                   ("MissionService", "app.rulewi.android.mission.MissionService"),
                   ("GeminiLiveMasterHud", "app.rulewi.android.ui.GeminiLiveMasterHud"),
               ]
