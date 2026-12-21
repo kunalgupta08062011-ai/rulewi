@@ -1,0 +1,161 @@
+name: Build Rulewi v40.0.0 Safe Custom APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip source
+        run: |
+          rm -rf src
+          mkdir -p src
+          unzip -q "rulewi-android-v40.0.0-safe-custom.zip" -d src
+          if [ ! -f src/gradlew ]; then
+            SUBDIR=$(find src -maxdepth 2 -name gradlew -printf '%h\n' | head -n 1)
+            if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "src" ]; then
+              mv "$SUBDIR"/* "$SUBDIR"/.[!.]* src/ 2>/dev/null || true
+            fi
+          fi
+          chmod +x src/gradlew
+
+      - name: Apply Kotlin patches
+        run: |
+          python3 - << 'PY'
+          import pathlib
+
+          base = pathlib.Path("src/app/src/main/java/app/rulewi/android")
+
+          def patch(rel, repls):
+              p = base / rel
+              if not p.exists():
+                  print(f"SKIP (not found): {p}")
+                  return
+              s = p.read_text(encoding="utf-8")
+              orig = s
+              for old, new in repls:
+                  s = s.replace(old, new)
+              if s != orig:
+                  p.write_text(s, encoding="utf-8")
+                  print(f"PATCHED: {rel}")
+              else:
+                  print(f"UNCHANGED: {rel}")
+
+          # 1. HomeScreen.kt (Mic icon -> Call icon + exhaustive when else branch)
+          patch("ui/HomeScreen.kt", [
+              ("androidx.compose.material.icons.filled.Mic", "androidx.compose.material.icons.filled.Call"),
+              ("Icons.Filled.Mic", "Icons.Filled.Call"),
+              (
+                  '            RulewiAgiSoulEngine.MoodArchetype.CHILL -> listOf(\n'
+                  '                "Sab set hai — bolo Rulewi ko.",\n'
+                  '                "Aaram se bolo, full control mode on hai.",\n'
+                  '                "Screen ready, mic ready. Batao!",\n'
+                  '            )',
+                  '            RulewiAgiSoulEngine.MoodArchetype.CHILL -> listOf(\n'
+                  '                "Sab set hai — bolo Rulewi ko.",\n'
+                  '                "Aaram se bolo, full control mode on hai.",\n'
+                  '                "Screen ready, mic ready. Batao!",\n'
+                  '            )\n'
+                  '            else -> listOf(\n'
+                  '                "Sab set hai — bolo Rulewi ko.",\n'
+                  '                "Aaram se bolo, full control mode on hai.",\n'
+                  '                "Screen ready, mic ready. Batao!",\n'
+                  '            )'
+              ),
+          ])
+
+          # 2. EdgeGlowOverlay.kt (exhaustive when else branch)
+          patch("ui/EdgeGlowOverlay.kt", [
+              (
+                  '            RulewiMood.COMPOSED -> Color.parseColor("#4285F4")\n        }',
+                  '            RulewiMood.COMPOSED -> Color.parseColor("#4285F4")\n'
+                  '            else -> Color.parseColor("#4285F4")\n        }'
+              ),
+          ])
+
+          # 3. VoiceSession.kt (remove shadowing app.rulewi. prefixes)
+          vs = base / "assistant/VoiceSession.kt"
+          if vs.exists():
+              s = vs.read_text(encoding="utf-8")
+              imports = [
+                  ("SettingsFlowStore", "app.rulewi.android.data.SettingsFlowStore"),
+                  ("SelfVoice", "app.rulewi.android.local.SelfVoice"),
+                  ("MissionService", "app.rulewi.android.mission.MissionService"),
+                  ("GeminiLiveMasterHud", "app.rulewi.android.ui.GeminiLiveMasterHud"),
+              ]
+              lines = s.splitlines(keepends=True)
+              insert_at = 0
+              for i, line in enumerate(lines):
+                  if line.startswith("package "):
+                      insert_at = i + 1
+                  elif line.startswith("import "):
+                      insert_at = i + 1
+              add_imports = []
+              for cls, fqcn in imports:
+                  imp_line = f"import {fqcn}\n"
+                  if fqcn in s and imp_line not in s:
+                      add_imports.append(imp_line)
+              if add_imports:
+                  lines[insert_at:insert_at] = add_imports
+                  s = "".join(lines)
+              for cls, fqcn in imports:
+                  s = s.replace(f"{fqcn}.", f"{cls}.")
+                  s = s.replace(f"{fqcn}(", f"{cls}(")
+              vs.write_text(s, encoding="utf-8")
+              print("PATCHED: assistant/VoiceSession.kt")
+
+          # 4. TimerHub.active(nowMs) -> active()
+          for rel in [
+              "core/OpenRulewiBackupEngine.kt",
+              "core/OpenRulewiContextAggregator.kt",
+              "core/OpenRulewiDailyBriefingBuilder.kt",
+          ]:
+              patch(rel, [
+                  ("OpenRulewiTimerHub.active(nowMs)", "OpenRulewiTimerHub.active()"),
+              ])
+
+          # 5. CronParser KDoc comment premature close (*/step -> every-step)
+          patch("core/OpenRulewiCronParser.kt", [
+              ("*/step", "every-step"),
+          ])
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android SDK components
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Debug APK
+        working-directory: src
+        run: ./gradlew --no-daemon --stacktrace :app:assembleGithubDebug
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="rulewi-v40-safe-${{ github.run_number }}"
+          APK="src/app/build/outputs/apk/github/debug/app-github-debug.apk"
+          ls -lh "$APK"
+          gh release create "$TAG" "$APK" \
+            --title "Rulewi v40.0.0 Safe Custom (Run #${{ github.run_number }})" \
+            --notes "Debug APK built via GitHub Actions."
